@@ -71,6 +71,7 @@ function api_(b) {
       return json_({ guest: mergedGuests_().find(g => norm_(g['טלפון']) === key) || null });
     }
     if (b.action === 'update') return json_(updateGuest_(b.phone, b.fields, b.name, true));
+    if (b.action === 'script') return json_({ script: callScript_(b.defaults || []) });
     throw new Error('unknown action');
   } catch (err) {
     return json_({ error: err.message });
@@ -115,6 +116,36 @@ function updateGuest_(phone, fieldsIn, name, createIfMissing) {
     if (c >= 0 && STATUS_HEADERS.includes(h)) sh.getRange(row, c + 1).setValue(fields[h]);
   });
   return { ok: true, updated: 1 };
+}
+
+// ---------- תסריט השיחה (לשונית "תסריט שיחה") ----------
+// הסוכן הקולי קורא מכאן מה להגיד. עורכים רק את עמודת "טקסט"; השינוי נכנס לתוקף תוך 2 דקות.
+const SCRIPT_TAB = 'תסריט שיחה';
+function callScript_(defaults) {
+  const ss = guestsSpreadsheet_();
+  let sh = ss.getSheetByName(SCRIPT_TAB);
+  if (!sh) {
+    sh = ss.insertSheet(SCRIPT_TAB);
+    sh.setRightToLeft(true);
+    sh.setFrozenRows(1);
+    sh.getRange(1, 1, 1, 3).setValues([['מפתח (לא לשנות)', 'טקסט (לעריכה)', 'מתי נאמר']]).setFontWeight('bold');
+    sh.setColumnWidth(2, 520);
+  }
+  const out = {};
+  if (sh.getLastRow() > 1) {
+    sh.getRange(2, 1, sh.getLastRow() - 1, 2).getValues().forEach(r => {
+      const k = String(r[0]).trim();
+      if (k) out[k] = String(r[1]);
+    });
+  }
+  // שורות חדשות שנוספו בקוד ועוד לא קיימות בגיליון
+  const missing = defaults.filter(d => d && d.key && !(d.key in out));
+  if (missing.length) {
+    sh.getRange(sh.getLastRow() + 1, 1, missing.length, 3)
+      .setValues(missing.map(d => [d.key, d.text, d.help || '']));
+    missing.forEach(d => { out[d.key] = d.text; });
+  }
+  return out;
 }
 
 // ---------- עזרים ----------
