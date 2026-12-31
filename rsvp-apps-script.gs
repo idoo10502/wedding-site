@@ -34,8 +34,8 @@ function handle_(e) {
     sh.getRange(1, 1, 1, RSVP_HEADERS.length).setValues([RSVP_HEADERS]);
     const p = (e && e.parameter) || {};
     const diet = (p.diet === 'צמחוני' || p.diet === 'טבעוני') ? p.diet : 'לא';
-    sh.appendRow([new Date(), p.name || '', p.phone ? "'" + p.phone : '', p.attending || '',
-                  Number(p.guests || 0), p.note || '', diet]);
+    sh.appendRow([new Date(), safe_(p.name), p.phone ? "'" + p.phone : '', safe_(p.attending),
+                  Number(p.guests || 0), safe_(p.note), diet]);
     let synced = '';
     try { synced = syncFromSite_(p, diet); } catch (err) { synced = ' (סנכרון לסיכום נכשל: ' + err.message + ')'; }
     return ContentService.createTextOutput('ok: נשמר' + synced);
@@ -71,6 +71,8 @@ function api_(b) {
       return json_({ guest: mergedGuests_().find(g => norm_(g['טלפון']) === key) || null });
     }
     if (b.action === 'update') return json_(updateGuest_(b.phone, b.fields, b.name, true));
+    if (b.action === 'logCall') return json_(logCall_(b.call || {}));
+    if (b.action === 'calls') return json_({ calls: listCalls_(Math.min(Number(b.limit) || 200, 500)) });
     if (b.action === 'script') return json_({ script: callScript_(b.defaults || []) });
     throw new Error('unknown action');
   } catch (err) {
@@ -105,7 +107,7 @@ function updateGuest_(phone, fieldsIn, name, createIfMissing) {
       row = sameName;
     } else {
       const local = key.startsWith('972') ? '0' + key.slice(3) : key;
-      sh.appendRow([g ? g.name : (name || ''), "'" + (g ? g.phone : local), g ? g.rel : 'לא ברשימה', g ? g.invited : 1]);
+      sh.appendRow([safe_(g ? g.name : name), "'" + (g ? g.phone : local), g ? g.rel : 'לא ברשימה', g ? g.invited : 1]);
       row = sh.getLastRow();
     }
   }
@@ -113,7 +115,7 @@ function updateGuest_(phone, fieldsIn, name, createIfMissing) {
   const fields = Object.assign({}, fieldsIn, { 'עודכן': new Date() });
   Object.keys(fields).forEach(h => {
     const c = STATUS_TAB_HEADERS.indexOf(h);
-    if (c >= 0 && STATUS_HEADERS.includes(h)) sh.getRange(row, c + 1).setValue(fields[h]);
+    if (c >= 0 && STATUS_HEADERS.includes(h)) sh.getRange(row, c + 1).setValue(safe_(fields[h]));
   });
   return { ok: true, updated: 1 };
 }
@@ -148,7 +150,56 @@ function callScript_(defaults) {
   return out;
 }
 
+// ---------- יומן שיחות (לשונית "יומן שיחות") ----------
+const CALLS_TAB = 'יומן שיחות';
+const CALLS_HEADERS = ['זמן', 'שם', 'טלפון', 'ספק', 'תשובה', 'כמות', 'סיכום', 'משך (שניות)', 'תמליל', 'מזהה שיחה'];
+const CALL_ANSWERS = { yes: 'מגיעים', no: 'לא מגיעים', maybe: 'מתלבטים', voicemail: 'תא קולי', no_answer: 'לא נענה' };
+function callsSheet_() {
+  const ss = guestsSpreadsheet_();
+  let sh = ss.getSheetByName(CALLS_TAB);
+  if (!sh) {
+    sh = ss.insertSheet(CALLS_TAB);
+    sh.setRightToLeft(true);
+    sh.setFrozenRows(1);
+    sh.getRange(1, 1, 1, CALLS_HEADERS.length).setValues([CALLS_HEADERS]).setFontWeight('bold');
+  }
+  return sh;
+}
+function logCall_(c) {
+  if (!c.id) throw new Error('חסר מזהה שיחה');
+  // שתי הודעות על אותה שיחה (למשל זיהוי תא קולי ואז ניתוק) לא ייצרו שתי שורות
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const sh = callsSheet_();
+    const last = sh.getLastRow();
+    if (last > 1 && sh.getRange(2, 10, last - 1, 1).getValues().some(r => String(r[0]) === String(c.id))) return { ok: true, duplicate: true };
+    sh.appendRow([new Date(), safe_(c.name), c.phone ? "'" + c.phone : '', safe_(c.provider), CALL_ANSWERS[c.attending] || 'לא נענה',
+                  Number(c.count) || 0, safe_(c.summary), Number(c.seconds) || 0, safe_(c.transcript), safe_(c.id)]);
+    return { ok: true };
+  } finally {
+    lock.releaseLock();
+  }
+}
+function listCalls_(limit) {
+  const sh = callsSheet_();
+  const last = sh.getLastRow();
+  if (last < 2) return [];
+  const from = Math.max(2, last - limit + 1);
+  const code = v => Object.keys(CALL_ANSWERS).find(k => CALL_ANSWERS[k] === String(v)) || 'no_answer';
+  return sh.getRange(from, 1, last - from + 1, CALLS_HEADERS.length).getValues().reverse().map(r => ({
+    at: r[0] instanceof Date ? r[0].toISOString() : String(r[0]), name: String(r[1]), phone: String(r[2]), provider: String(r[3]),
+    attending: code(r[4]), count: String(r[5]), summary: String(r[6]), seconds: String(r[7]), transcript: String(r[8]), id: String(r[9]),
+  }));
+}
+
 // ---------- עזרים ----------
+// טקסט שהגיע מאורחים ומתחיל ב-= + - @ היה נקרא בגיליון כנוסחה. הגרש הופך אותו לטקסט רגיל
+function safe_(v) {
+  if (v === undefined || v === null) return '';
+  return typeof v === 'string' && /^\s*[=+\-@]/.test(v) ? "'" + v : v;
+}
+
 function guestsSpreadsheet_() { return SpreadsheetApp.openById(GUESTS_SPREADSHEET_ID); }
 
 /** כל האורחים עם טלפון, מכל הלשוניות שיש בהן "שם מלא" ו"טלפון" (חוץ מ"סיכום אישורים") */

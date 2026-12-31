@@ -190,7 +190,31 @@ new Doc(path.join(sdir, 'rsvp-apps-script.gs'))
 let cdir = '';
 if (callSrc) {
   cdir = path.join(out, `${c.slug}-call`);
-  copyTracked(callSrc, cdir, ['README.md', 'PROJECT_DOCUMENTATION.md']);
+  // בעותק אין Firebase: כניסה עם סיסמת ניהול, והנתונים בגוגל שיטס
+  copyTracked(callSrc, cdir, ['README.md', 'PROJECT_DOCUMENTATION.md', 'bun.lock', 'eslint.config.js', 'firebase-applet-config.json',
+    'firebase-blueprint.json', 'firestore.rules', 'security_spec.md', 'src/firebase.ts', 'src/App.tsx', 'src/utils', 'server/security.ts',
+    ...['AuthGate', 'GuestsView', 'WebhooksView', 'EventSettingsModal', 'TelephonyAlternativesView'].map((n) => `src/components/${n}.tsx`)]);
+  fs.cpSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'call-overlay'), cdir, { recursive: true });
+  // אימות החתימות של Twilio ושל פרטי השיחה נשאר כמו במקור
+  const sec = fs.readFileSync(path.join(callSrc, 'server/security.ts'), 'utf8');
+  const mark = '// ---------- Twilio request signature';
+  if (sec.split(mark).length !== 2) die('server/security.ts: לא נמצא החלק של אימות Twilio');
+  fs.appendFileSync(path.join(cdir, 'server/security.ts'), mark + sec.split(mark)[1]);
+  for (const f of ['VoiceSimulatorView', 'SheetsBatchCalls']) new Doc(path.join(cdir, `src/components/${f}.tsx`)).sub("'../firebase.ts'", "'../session.ts'").save();
+  new Doc(path.join(cdir, 'src/components/VoiceSimulatorView.tsx'))
+    .re(/ {8}<div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">\n {10}<div className="flex items-center justify-between">\n {12}<h3[^>]*>Webhook חתום[\s\S]*?\n {8}<\/div>\n/, '')
+    .sub('  CheckCircle2,\n', '').sub('  ShieldCheck,\n', '')
+    .sub('  const [webhookInfo, setWebhookInfo] = useState<WebhookDeliveryPayload | null>(null);\n', '')
+    .re(/( *setWebhookInfo\(msg\.webhookResult\);\n)/, '').re(/( *setWebhookInfo\(null\);\n)/, '').save();
+  new Doc(path.join(cdir, 'src/types.ts')).sub("import type { Timestamp } from 'firebase/firestore';\n\n", '')
+    .sub('createdAt?: Timestamp;', 'createdAt?: string;', 4).sub('updatedAt?: Timestamp;', 'updatedAt?: string;', 2).save();
+  const pk = JSON.parse(fs.readFileSync(path.join(cdir, 'package.json'), 'utf8'));
+  for (const d of ['firebase', '@firebase/eslint-plugin-security-rules', 'eslint', 'motion']) delete pk.dependencies[d];
+  for (const d of ['esbuild', 'autoprefixer']) delete pk.devDependencies[d];
+  pk.name = `${c.slug}-call`;
+  pk.engines = { node: '>=22.18' };
+  pk.scripts = { dev: 'tsx server.ts', build: 'vite build', start: 'NODE_ENV=production node server.ts', lint: 'tsc --noEmit' };
+  fs.writeFileSync(path.join(cdir, 'package.json'), JSON.stringify(pk, null, 2) + '\n');
   const words = [A.name, A.family, B.name, B.family].filter(Boolean);
   const pron = Object.entries(c.pronunciation ?? {});
   for (const w of words) if (!c.pronunciation?.[w]?.nikud) warnings.push(`אין ניקוד ל"${w}": הסוכן עלול להגות אותו לא נכון`);
@@ -200,7 +224,77 @@ if (callSrc) {
     .sub("'עידו אוחיון ותאיר דדון'", sq(full)).sub("'28.06.2027'", sq(dots))
     .sub("'סופיה, יצחק סלמה 1, באר שבע'", sq(venueLine))
     .sub("'עידו', 'תאיר', 'אוחיון', 'דדון',", words.map(sq).join(', ') + ',')
-    .sub(' וּבְהֶגְיָה מְדֻיֶּקֶת שֶׁל הַשֵּׁמוֹת (עִידוֹ וְתַאִיר — תַּ-אִיר)', '').save();
+    .sub(' וּבְהֶגְיָה מְדֻיֶּקֶת שֶׁל הַשֵּׁמוֹת (עִידוֹ וְתַאִיר — תַּ-אִיר)', '')
+    // כניסה, פרטי אירוע, אורחים ויומן
+    .sub("import { getCallScript } from './server/callScript.ts';", "import { getCallScript } from './server/callScript.ts';\nimport { joinTranscript, listCalls, logCall } from './server/callLog.ts';\nimport type { CallLogEntry } from './server/callLog.ts';")
+    .sub('  authenticate,\n', '  authenticate,\n  login,\n')
+    .sub("  app.get('/api/telephony/providers', auth,", `  app.post('/api/login', (req, res) => {
+    try {
+      const token = login((req.body as { password?: unknown })?.password);
+      if (!token) res.status(403).json({ error: 'הסיסמה שגויה' });
+      else res.json({ token });
+    } catch (err) {
+      res.status(503).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+  app.get('/api/event', auth, (_req, res) => {
+    res.json(EVENT_DEFAULTS);
+  });
+  const fromSheet = (load: () => Promise<unknown>): express.RequestHandler => async (_req, res) => {
+    try {
+      res.json(await load());
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  };
+  app.get('/api/guests', auth, fromSheet(async () => ({ guests: await listGuests() })));
+  app.get('/api/call-log', auth, fromSheet(async () => ({ calls: await listCalls() })));
+
+  app.get('/api/telephony/providers', auth,`)
+    .sub(`async function saveToSheet(phone: string, result: StructuredRsvpResult) {
+  try {`, `// שיחות שזוהו כתא קולי: סגירת השמע אחריהן לא תירשם שוב כ"לא נענה"
+const voicemailCalls = new Set<string>();
+
+async function saveToSheet(phone: string, result: StructuredRsvpResult, entry?: CallLogEntry) {
+  if (entry) await logCall(entry, result);
+  try {`)
+    .sub(`    if (ctx && (answeredBy.startsWith('machine') || answeredBy === 'fax')) {
+`, `    if (ctx && (answeredBy.startsWith('machine') || answeredBy === 'fax')) {
+      voicemailCalls.add(sessionId);
+`)
+    .sub("        summary: `זוהה תא קולי (${answeredBy}).`,\n      });", "        summary: `זוהה תא קולי (${answeredBy}).`,\n      }, { callId: sessionId, name: ctx.guestName, phone: ctx.phone, provider: 'twilio' });")
+    .sub("summary: 'זוהה תא קולי.',\n          });", "summary: 'זוהה תא קולי.',\n          }, sessionId ? { callId: sessionId, name: activeCalls.get(sessionId)?.context.guestName || '', phone: st.phone, provider: 'telnyx' } : undefined);\n          voicemailCalls.add(sessionId);")
+    .sub("  const transcript: string[] = [];\n", `  const transcript: string[] = [];
+  let answeredAt = 0;
+  const logEntry = (): CallLogEntry => ({
+    callId: context.sessionId,
+    name: context.guestName,
+    phone: context.phone,
+    provider,
+    transcript: joinTranscript(transcript),
+    seconds: answeredAt ? (Date.now() - answeredAt) / 1000 : 0,
+  });
+`)
+    .sub('      carrierWs = ws;\n', '      carrierWs = ws;\n      answeredAt = Date.now();\n')
+    .sub('      await saveToSheet(context.phone, result);\n      if (rec) {', '      await saveToSheet(context.phone, result, logEntry());\n      if (rec) {')
+    .sub('            await saveToSheet(context.phone, result);\n', '            await saveToSheet(context.phone, result, logEntry());\n')
+    .sub("            console.error('Post-hangup extraction failed:', err);", `            console.error('Post-hangup extraction failed:', err);
+            await logCall(logEntry(), {
+              attending: 'no_answer', confirmedCount: 0, amdResult: 'unknown', confidence: 0,
+              summary: 'השיחה נותקה ולא ניתן היה לסכם אותה. לבדוק את התמליל.',
+            });`)
+    .sub(`        bridge.dispose();
+        // האורח ניתק`, `        bridge.dispose();
+        if (voicemailCalls.delete(context.sessionId)) finished = true;
+        // האורח ניתק`)
+    .sub(`    const baseUrl = getPublicBaseUrl(reqHost);
+    const webhookPayload = {`, `    await logCall({
+      callId: context.sessionId, name: context.guestName, phone: context.phone, provider: 'סימולטור',
+      transcript: transcriptText, seconds: durationSeconds,
+    }, result);
+
+    const baseUrl = getPublicBaseUrl(reqHost);
+    const webhookPayload = {`).save();
 
   new Doc(path.join(cdir, 'server/agentPrompt.ts'))
     // התאמה למילה שלמה, כדי ששם קצר לא יוחלף באמצע מילה אחרת
@@ -214,21 +308,11 @@ if (callSrc) {
   new Doc(path.join(cdir, 'server/callScript.ts'))
     .sub('קבלת הפנים בשבע וחצי בערב, והחופה בשמונה וחצי. ', `${timesSpoken}. `).save();
 
-  new Doc(path.join(cdir, 'src/App.tsx'))
-    .re(/ {8}\/\/ מיגרציה מפרטי הדמו[\s\S]*? {8}\} else \{\n( {10}setEvent.*\n) {8}\}\n/, '        setEvent({ id: firstDoc.id, ...eventData });\n')
-    .sub("'עידו אוחיון ותאיר דדון'", sq(full)).sub("'28.06.2027'", sq(dots)).sub("'סופיה, יצחק סלמה 1, באר שבע'", sq(venueLine))
-    .sub("webhookSecret: 'wedding-rsvp-dev-secret'", "webhookSecret: ''").save();
-  new Doc(path.join(cdir, 'src/components/EventSettingsModal.tsx'))
-    .sub("'עידו אוחיון ותאיר דדון'", sq(full)).sub("'28.06.2027'", sq(dots)).sub("'סופיה, יצחק סלמה 1, באר שבע'", sq(venueLine)).save();
-
   const d = new Doc(path.join(cdir, '.env.example'));
   d.re(/# EVENT_COUPLE=.*/, `# EVENT_COUPLE=${q(full)}`).re(/# EVENT_DATE="[^"]*"/, `# EVENT_DATE="${dots}"`)
-    .re(/# EVENT_VENUE=.*/, `# EVENT_VENUE=${q(venueLine)}`).re(/# EVENT_TIMES_SPOKEN=.*/, `# EVENT_TIMES_SPOKEN=${q(timesSpoken)}`).save();
+    .re(/# EVENT_VENUE=.*/, `# EVENT_VENUE=${q(venueLine)}`).re(/# EVENT_TIMES_SPOKEN=.*/, `# EVENT_TIMES_SPOKEN=${q(timesSpoken)}`)
+    .re(/# מיילים \(Google\).*\nALLOWED_EMAILS=.*\n# מפתח לקריאות.*\nADMIN_KEY=""/, '# סיסמת הכניסה למוקד, לפחות 16 תווים. ליצירה: openssl rand -base64 24\nADMIN_KEY=""').save();
 
-  // מסד הנתונים של האירוע הקודם לא עובר לעותק
-  const fb = JSON.parse(fs.readFileSync(path.join(cdir, 'firebase-applet-config.json'), 'utf8'));
-  fs.writeFileSync(path.join(cdir, 'firebase-applet-config.json'),
-    JSON.stringify(Object.fromEntries(Object.keys(fb).map((k) => [k, k === 'measurementId' || k === 'recaptchaSiteKey' ? '' : 'REPLACE_ME'])), null, 2) + '\n');
 }
 
 // ---------- הוראות הקמה עם הערכים של האירוע ----------
@@ -241,7 +325,7 @@ fs.writeFileSync(path.join(out, 'SETUP.md'), setup);
 // ---------- סריקה: שום פרט מהאירוע המקורי לא נשאר ----------
 const mine = plain(JSON.stringify(c));
 const OLD = ['עידו', 'תאיר', 'אוחיון', 'דדון', 'עִידוֹ', 'תַּאִיר', 'אוֹחַיוֹן', 'דַּדּוֹן', 'Tair', 'סופיה', 'סלמה', '28.06', '2027-06-28',
-  '7s44', '1OtdGZ6wTjv9', 'AKfycb', 'valid-might', '404422521970', '80302138', 'idoo10502'].filter((w) => !mine.includes(plain(w)) && !dots.includes(w));
+  '7s44', '1OtdGZ6wTjv9', 'irebase', 'irestore', 'ALLOWED_EMAILS', 'AKfycb', 'valid-might', '404422521970', '80302138', 'idoo10502'].filter((w) => !mine.includes(plain(w)) && !dots.includes(w));
 const leaks = [];
 for (const e of fs.readdirSync(out, { recursive: true, withFileTypes: true })) {
   const f = path.join(e.parentPath ?? e.path, e.name);
