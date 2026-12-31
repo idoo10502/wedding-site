@@ -1,0 +1,34 @@
+{
+  "slug": "yoav-dana",
+  "couple": {
+    "first":  { "name": "יואב", "family": "לוי", "latin": "Yoav" },
+    "second": { "name": "דנה", "family": "כהן", "latin": "Dana" }
+  },
+  "date": "2027-09-07",
+  "times": { "reception": "19:00", "chuppah": "20:15", "end": "01:00" },
+  "hebrewDate": "",
+  "venue": { "name": "גן הדוגמה", "address": "רחוב הדוגמה 1", "city": "תל אביב" },
+  "invitation": {
+    "bsd": true,
+    "blessing": "בשבח והודיה לה׳ יתברך",
+    "text": "נרגשים להזמינכם לחגוג עמנו את יום נישואינו",
+    "closing": "נשמח לראותכם",
+    "parents": [
+      { "title": "הורי הכלה", "names": "שם ושם כהן" },
+      { "title": "הורי החתן", "names": "שם ושם לוי" }
+    ]
+  },
+  "pronunciation": {
+    "יואב": { "nikud": "יוֹאָב", "say": "יוֹ-אָב" },
+    "דנה": { "nikud": "דָּנָה", "say": "דָּ-נָה" }
+  },
+  "images": {
+    "couple1": "",
+    "couple2": "",
+    "background": "",
+    "invitation": ""
+  },
+  "theme": {},
+  "site": { "url": "", "rsvpUrl": "", "maxGuests": 2 },
+  "whatsappTemplate": "wedding_rsvp"
+}
